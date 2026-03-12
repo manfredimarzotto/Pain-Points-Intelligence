@@ -1,8 +1,13 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
   MessageSquare, LayoutGrid, FileText, Plus, X, ChevronDown,
-  Search, Settings, GripVertical, Copy, Check, AlertCircle, ScatterChart
+  Search, Settings, GripVertical, Copy, Check, AlertCircle, ScatterChart as ScatterChartIcon,
+  Command
 } from 'lucide-react';
+import {
+  ScatterChart, Scatter, XAxis, YAxis, Tooltip as RechartsTooltip,
+  ResponsiveContainer, Cell
+} from 'recharts';
 
 // ─── UUID generator ───
 const uuid = () => crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
@@ -513,7 +518,7 @@ function KanbanBoard({ painPoints, clusters, onSelectPainPoint, onUpdatePainPoin
             }}>
               {STATUS_LABELS[status]} ({items.length})
             </div>
-            <div style={{ flex: 1, overflowY: 'auto', padding: '0 12px 12px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div className="kanban-col" style={{ flex: 1, overflowY: 'auto', padding: '0 12px 12px', display: 'flex', flexDirection: 'column', gap: 8 }}>
               {items.map(pp => (
                 <KanbanCard key={pp.id} pp={pp} onClick={() => onSelectPainPoint(pp)}
                   onDragStart={e => handleDragStart(e, pp)}
@@ -690,15 +695,15 @@ function ClusterCard({ cluster, clusterPPs, uniqueCustomers, totalArr, severityC
       <div style={{ display: 'flex', gap: 24, marginBottom: 16 }}>
         <div>
           <div style={{ fontSize: 11, color: '#A3A3A3', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Pain Points</div>
-          <div style={{ fontSize: 20, fontWeight: 500, color: '#0A0A0A', fontFamily: "'Geist Mono', 'SF Mono', monospace" }}>{clusterPPs.length}</div>
+          <div style={{ fontSize: 20, fontWeight: 500, color: '#0A0A0A', fontFamily: "'Geist Mono', 'SF Mono', monospace" }}><AnimatedNumber value={clusterPPs.length} /></div>
         </div>
         <div>
           <div style={{ fontSize: 11, color: '#A3A3A3', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Frequency</div>
-          <div style={{ fontSize: 20, fontWeight: 500, color: '#0A0A0A', fontFamily: "'Geist Mono', 'SF Mono', monospace" }}>{uniqueCustomers.length}</div>
+          <div style={{ fontSize: 20, fontWeight: 500, color: '#0A0A0A', fontFamily: "'Geist Mono', 'SF Mono', monospace" }}><AnimatedNumber value={uniqueCustomers.length} /></div>
         </div>
         <div>
           <div style={{ fontSize: 11, color: '#A3A3A3', textTransform: 'uppercase', letterSpacing: '0.05em' }}>ARR Impact</div>
-          <div style={{ fontSize: 20, fontWeight: 500, color: '#0A0A0A', fontFamily: "'Geist Mono', 'SF Mono', monospace" }}>${totalArr}k</div>
+          <div style={{ fontSize: 20, fontWeight: 500, color: '#0A0A0A', fontFamily: "'Geist Mono', 'SF Mono', monospace" }}><AnimatedNumber value={totalArr} prefix="$" suffix="k" /></div>
         </div>
       </div>
 
@@ -740,6 +745,262 @@ function ClusterCard({ cluster, clusterPPs, uniqueCustomers, totalArr, severityC
   );
 }
 
+// ─── Animated Number ───
+function AnimatedNumber({ value, prefix = '', suffix = '' }) {
+  const [display, setDisplay] = useState(value);
+  const prevRef = useRef(value);
+
+  useEffect(() => {
+    const from = prevRef.current;
+    const to = value;
+    if (from === to) return;
+    const duration = 300;
+    const start = performance.now();
+    const animate = (now) => {
+      const elapsed = now - start;
+      const progress = Math.min(elapsed / duration, 1);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      setDisplay(Math.round(from + (to - from) * eased));
+      if (progress < 1) requestAnimationFrame(animate);
+    };
+    requestAnimationFrame(animate);
+    prevRef.current = to;
+  }, [value]);
+
+  return <>{prefix}{display}{suffix}</>;
+}
+
+// ─── Prioritisation Matrix ───
+function PrioritisationMatrix({ clusters, painPoints, onSelectCluster }) {
+  const data = useMemo(() => {
+    return clusters.map(cluster => {
+      const clusterPPs = painPoints.filter(p => cluster.painPointIds.includes(p.id));
+      const uniqueCustomers = [...new Set(clusterPPs.map(p => p.customerName))];
+      const totalArr = clusterPPs.reduce((sum, p) => sum + (p.arr || 0), 0);
+      return {
+        id: cluster.id,
+        name: cluster.name,
+        x: uniqueCustomers.length,
+        y: totalArr,
+        z: clusterPPs.length,
+        customers: uniqueCustomers.length,
+        ppCount: clusterPPs.length,
+      };
+    }).filter(d => d.ppCount > 0);
+  }, [clusters, painPoints]);
+
+  if (data.length === 0) {
+    return (
+      <div style={{ textAlign: 'center', paddingTop: 80 }}>
+        <ScatterChartIcon size={48} color="#D4D4D4" />
+        <h3 style={{ fontSize: 16, fontWeight: 500, color: '#171717', marginTop: 16, marginBottom: 8 }}>No data for matrix</h3>
+        <p style={{ fontSize: 14, color: '#6B6B6B' }}>Clusters with pain points will appear as bubbles on this chart.</p>
+      </div>
+    );
+  }
+
+  const maxZ = Math.max(...data.map(d => d.z), 1);
+
+  const CustomTooltipContent = ({ active, payload }) => {
+    if (!active || !payload || !payload.length) return null;
+    const d = payload[0].payload;
+    return (
+      <div style={{
+        background: '#171717', color: '#fff', padding: '10px 14px', borderRadius: 6,
+        fontSize: 12, lineHeight: 1.5, boxShadow: '0 4px 12px rgba(0,0,0,0.2)',
+      }}>
+        <div style={{ fontWeight: 500, marginBottom: 4 }}>{d.name}</div>
+        <div style={{ color: '#A3A3A3' }}>{d.ppCount} pain points · {d.customers} customers</div>
+        <div style={{ color: '#A3A3A3', fontFamily: "'Geist Mono', monospace" }}>${d.y}k ARR</div>
+      </div>
+    );
+  };
+
+  const CustomDot = (props) => {
+    const { cx, cy, payload } = props;
+    const size = Math.max(20, (payload.z / maxZ) * 60);
+    return (
+      <g onClick={() => onSelectCluster(payload.id)} style={{ cursor: 'pointer' }}>
+        <circle cx={cx} cy={cy} r={size / 2} fill="rgba(23,23,23,0.3)" stroke="#171717" strokeWidth={1.5}
+          style={{ transition: 'all 200ms ease' }}
+          onMouseEnter={(e) => { e.target.setAttribute('r', size / 2 * 1.1); e.target.style.filter = 'drop-shadow(0 0 8px rgba(0,0,0,0.12))'; }}
+          onMouseLeave={(e) => { e.target.setAttribute('r', size / 2); e.target.style.filter = 'none'; }}
+        />
+        {size > 30 && (
+          <text x={cx} y={cy + size / 2 + 14} textAnchor="middle" fill="#6B6B6B" fontSize={11} fontWeight={400}>
+            {payload.name.length > 20 ? payload.name.slice(0, 18) + '...' : payload.name}
+          </text>
+        )}
+      </g>
+    );
+  };
+
+  return (
+    <div>
+      <h2 style={{ fontSize: 18, fontWeight: 500, color: '#0A0A0A', letterSpacing: '-0.025em', marginBottom: 32 }}>Prioritisation Matrix</h2>
+      <div style={{ width: '100%', height: 480 }}>
+        <ResponsiveContainer>
+          <ScatterChart margin={{ top: 20, right: 40, bottom: 40, left: 20 }}>
+            <XAxis
+              dataKey="x" type="number" name="Frequency"
+              tick={{ fill: '#737373', fontSize: 12 }}
+              axisLine={{ stroke: 'rgba(0,0,0,0.06)' }}
+              tickLine={false}
+              label={{ value: 'Frequency (unique customers)', position: 'bottom', offset: 16, fill: '#737373', fontSize: 12 }}
+            />
+            <YAxis
+              dataKey="y" type="number" name="ARR Impact"
+              tick={{ fill: '#737373', fontSize: 12 }}
+              axisLine={{ stroke: 'rgba(0,0,0,0.06)' }}
+              tickLine={false}
+              tickFormatter={(v) => `$${v}k`}
+              label={{ value: 'Revenue Impact (ARR)', angle: -90, position: 'insideLeft', offset: 0, fill: '#737373', fontSize: 12 }}
+            />
+            <RechartsTooltip content={<CustomTooltipContent />} cursor={false} />
+            <Scatter data={data} shape={<CustomDot />} />
+          </ScatterChart>
+        </ResponsiveContainer>
+      </div>
+    </div>
+  );
+}
+
+// ─── Command Palette ───
+function CommandPalette({ onClose, onAction }) {
+  const [query, setQuery] = useState('');
+  const inputRef = useRef(null);
+
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
+
+  const actions = [
+    { id: 'new', label: 'New Submission', description: 'Submit a new customer call', icon: Plus },
+    { id: 'clusters', label: 'View Clusters', description: 'Open cluster dashboard', icon: LayoutGrid },
+    { id: 'briefs', label: 'View Briefs', description: 'See generated briefs', icon: FileText },
+    { id: 'matrix', label: 'View Matrix', description: 'Open prioritisation matrix', icon: ScatterChartIcon },
+    { id: 'kanban', label: 'View Kanban', description: 'Open kanban board', icon: MessageSquare },
+  ];
+
+  const filtered = actions.filter(a =>
+    a.label.toLowerCase().includes(query.toLowerCase()) ||
+    a.description.toLowerCase().includes(query.toLowerCase())
+  );
+
+  const [selected, setSelected] = useState(0);
+
+  const handleKeyDown = (e) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); setSelected(s => Math.min(s + 1, filtered.length - 1)); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setSelected(s => Math.max(s - 1, 0)); }
+    else if (e.key === 'Enter' && filtered[selected]) { onAction(filtered[selected].id); onClose(); }
+    else if (e.key === 'Escape') { onClose(); }
+  };
+
+  return (
+    <>
+      <div onClick={onClose} style={{
+        position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.3)', backdropFilter: 'blur(4px)', zIndex: 5000,
+      }} />
+      <div style={{
+        position: 'fixed', top: '20%', left: '50%', transform: 'translateX(-50%)',
+        width: 520, background: '#fff', borderRadius: 12,
+        boxShadow: '0 24px 48px rgba(0,0,0,0.15), 0 0 0 1px rgba(0,0,0,0.05)',
+        zIndex: 5001, overflow: 'hidden',
+        animation: 'cmdPaletteIn 150ms cubic-bezier(0.16,1,0.3,1)',
+      }}>
+        <style>{`@keyframes cmdPaletteIn { from { opacity: 0; transform: translateX(-50%) scale(0.98); } to { opacity: 1; transform: translateX(-50%) scale(1); } }`}</style>
+        <div style={{ padding: '12px 16px', borderBottom: '1px solid rgba(0,0,0,0.06)', display: 'flex', alignItems: 'center', gap: 10 }}>
+          <Search size={16} color="#A3A3A3" />
+          <input
+            ref={inputRef}
+            value={query}
+            onChange={e => { setQuery(e.target.value); setSelected(0); }}
+            onKeyDown={handleKeyDown}
+            placeholder="Type a command..."
+            style={{
+              flex: 1, border: 'none', outline: 'none', fontSize: 14, fontFamily: 'inherit',
+              background: 'transparent', color: '#171717',
+            }}
+          />
+          <kbd style={{
+            fontSize: 11, color: '#A3A3A3', background: 'rgba(0,0,0,0.04)', padding: '2px 6px',
+            borderRadius: 4, fontFamily: "'Geist Mono', monospace",
+          }}>ESC</kbd>
+        </div>
+        <div style={{ maxHeight: 320, overflowY: 'auto', padding: 4 }}>
+          {filtered.map((action, i) => {
+            const Icon = action.icon;
+            return (
+              <div
+                key={action.id}
+                onClick={() => { onAction(action.id); onClose(); }}
+                onMouseEnter={() => setSelected(i)}
+                style={{
+                  display: 'flex', alignItems: 'center', gap: 12, padding: '10px 12px',
+                  borderRadius: 8, cursor: 'pointer',
+                  background: i === selected ? 'rgba(0,0,0,0.04)' : 'transparent',
+                  transition: 'background 80ms ease',
+                }}
+              >
+                <Icon size={16} color={i === selected ? '#171717' : '#A3A3A3'} />
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontSize: 14, color: '#171717', fontWeight: 400 }}>{action.label}</div>
+                  <div style={{ fontSize: 12, color: '#A3A3A3' }}>{action.description}</div>
+                </div>
+              </div>
+            );
+          })}
+          {filtered.length === 0 && (
+            <div style={{ padding: 20, textAlign: 'center', color: '#A3A3A3', fontSize: 13 }}>No results</div>
+          )}
+        </div>
+      </div>
+    </>
+  );
+}
+
+// ─── Skeleton Loading ───
+function SkeletonLoader() {
+  return (
+    <div style={{ display: 'flex', height: '100vh' }}>
+      <style>{`
+        @keyframes shimmerSweep {
+          0% { background-position: -200% 0; }
+          100% { background-position: 200% 0; }
+        }
+        .sk { background: linear-gradient(90deg, #F0F0F0 25%, #E8E8E8 50%, #F0F0F0 75%); background-size: 200% 100%; animation: shimmerSweep 1.5s ease infinite; border-radius: 6px; }
+      `}</style>
+      <div style={{ width: 52, background: '#fff', borderRight: '1px solid rgba(0,0,0,0.06)', padding: '16px 8px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
+        <div className="sk" style={{ width: 36, height: 36, borderRadius: '50%' }} />
+      </div>
+      <div style={{ flex: 1 }}>
+        <div style={{ height: 56, background: '#fff', borderBottom: '1px solid rgba(0,0,0,0.06)', display: 'flex', alignItems: 'center', padding: '0 24px', justifyContent: 'space-between' }}>
+          <div className="sk" style={{ width: 100, height: 16 }} />
+          <div style={{ display: 'flex', gap: 12 }}>
+            <div className="sk" style={{ width: 120, height: 32 }} />
+            <div className="sk" style={{ width: 64, height: 32 }} />
+          </div>
+        </div>
+        <div style={{ height: 44, background: '#fff', borderBottom: '1px solid rgba(0,0,0,0.06)', display: 'flex', alignItems: 'center', padding: '0 32px', gap: 16 }}>
+          <div className="sk" style={{ width: 80, height: 14 }} />
+          <div className="sk" style={{ width: 80, height: 14 }} />
+          <div className="sk" style={{ width: 60, height: 14 }} />
+        </div>
+        <div style={{ display: 'flex', padding: 16, gap: 0 }}>
+          {[1, 2, 3, 4, 5].map(i => (
+            <div key={i} style={{ flex: 1, padding: '16px 12px', borderRight: i < 5 ? '1px solid rgba(0,0,0,0.06)' : 'none' }}>
+              <div className="sk" style={{ width: 60, height: 10, marginBottom: 16 }} />
+              {[1, 2].map(j => (
+                <div key={j} className="sk" style={{ height: 80, marginBottom: 8 }} />
+              ))}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ─── Main App ───
 export default function App() {
   const [role, setRole] = useState('PM');
@@ -753,8 +1014,32 @@ export default function App() {
   const [toast, setToast] = useState(null);
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [roleDropdownOpen, setRoleDropdownOpen] = useState(false);
+  const [showCommandPalette, setShowCommandPalette] = useState(false);
 
   const showToast = useCallback((msg) => setToast(msg), []);
+
+  // ⌘K keyboard shortcut
+  useEffect(() => {
+    const handler = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+        e.preventDefault();
+        setShowCommandPalette(prev => !prev);
+      }
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, []);
+
+  const handleCommandAction = useCallback((actionId) => {
+    switch (actionId) {
+      case 'new': setShowSubmission(true); break;
+      case 'clusters': setActiveTab('clusters'); break;
+      case 'briefs': setRole('Engineer'); break;
+      case 'matrix': setActiveTab('matrix'); break;
+      case 'kanban': setActiveTab('kanban'); break;
+      default: break;
+    }
+  }, []);
 
   // Load data
   useEffect(() => {
@@ -894,16 +1179,7 @@ export default function App() {
   const kanbanCount = painPoints.length;
   const clusterCount = clusters.length;
 
-  if (!loaded) {
-    return (
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100vh' }}>
-        <div style={{ width: 200, height: 8, borderRadius: 4, background: '#F0F0F0', overflow: 'hidden' }}>
-          <div style={{ width: '60%', height: '100%', background: '#D4D4D4', animation: 'shimmer 1.5s infinite' }} />
-        </div>
-        <style>{`@keyframes shimmer { 0% { transform: translateX(-100%); } 100% { transform: translateX(200%); } }`}</style>
-      </div>
-    );
-  }
+  if (!loaded) return <SkeletonLoader />;
 
   return (
     <div style={{ display: 'flex', height: '100vh' }}>
@@ -923,6 +1199,16 @@ export default function App() {
             <span style={styles.appName}>PainPoint</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            {/* ⌘K hint */}
+            <button onClick={() => setShowCommandPalette(true)} style={{
+              ...styles.btnGhost, display: 'flex', alignItems: 'center', gap: 6, padding: '6px 10px',
+              border: '1px solid rgba(0,0,0,0.06)', borderRadius: 6,
+            }}>
+              <Search size={13} color="#A3A3A3" />
+              <kbd style={{ fontSize: 11, color: '#A3A3A3', fontFamily: "'Geist Mono', monospace" }}>
+                {navigator.platform?.includes('Mac') ? '⌘' : 'Ctrl+'}K
+              </kbd>
+            </button>
             {/* Role Switcher */}
             <div style={{ position: 'relative' }}>
               <button onClick={() => setRoleDropdownOpen(!roleDropdownOpen)}
@@ -1006,10 +1292,8 @@ export default function App() {
                   </div>
                 )}
                 {activeTab === 'matrix' && (
-                  <div style={{ padding: 32, maxWidth: 1200, margin: '0 auto', textAlign: 'center', paddingTop: 80 }}>
-                    <ScatterChart size={48} color="#D4D4D4" />
-                    <h3 style={{ fontSize: 16, fontWeight: 500, color: '#171717', marginTop: 16, marginBottom: 8 }}>Prioritisation Matrix</h3>
-                    <p style={{ fontSize: 14, color: '#6B6B6B' }}>Coming in Step 6 — scatter plot visualization of clusters by frequency and revenue impact.</p>
+                  <div style={{ padding: 32, maxWidth: 1200, margin: '0 auto' }}>
+                    <PrioritisationMatrix clusters={clusters} painPoints={painPoints} onSelectCluster={(clusterId) => { setActiveTab('clusters'); }} />
                   </div>
                 )}
               </>
@@ -1028,6 +1312,9 @@ export default function App() {
           onUpdate={handleUpdatePainPoint} role={role} />
       )}
       {toast && <Toast message={toast} onClose={() => setToast(null)} />}
+      {showCommandPalette && (
+        <CommandPalette onClose={() => setShowCommandPalette(false)} onAction={handleCommandAction} />
+      )}
       {showResetConfirm && (
         <>
           <div onClick={() => setShowResetConfirm(false)} style={{
